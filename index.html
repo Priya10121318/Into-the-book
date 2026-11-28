@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#174ea6">
+  <title>Into The Book — Ticket Check-in</title>
+  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+  <style>
+    *{box-sizing:border-box}
+    body{font-family:Arial,sans-serif;margin:0;background:#f3f5f8;color:#202124}
+    .wrap{max-width:560px;margin:0 auto;padding:16px}
+    .card{background:#fff;border-radius:16px;padding:18px;margin:12px 0;box-shadow:0 2px 12px #0000000c}
+    h1{font-size:24px;margin:0 0 5px}.muted{color:#5f6368;font-size:14px;line-height:1.45}
+    label{display:block;font-weight:600;margin-top:16px}
+    input{width:100%;padding:14px;border:1px solid #dadce0;border-radius:10px;font-size:17px;margin-top:7px}
+    button{width:100%;padding:14px;border:0;border-radius:10px;background:#174ea6;color:white;font-size:16px;font-weight:700;margin-top:10px}
+    button.secondary{background:#5f6368}button:disabled{opacity:.45}
+    #reader{width:100%;margin-top:14px;overflow:hidden}
+    #result{padding:14px;border-radius:10px;margin-top:12px;display:none;white-space:pre-wrap;line-height:1.4}
+    .success{background:#e6f4ea;color:#137333}.bad{background:#fce8e6;color:#b3261e}.neutral{background:#e8f0fe;color:#174ea6}
+    .stats{display:flex;justify-content:space-between;margin:9px 0}
+    .small{font-size:12px;color:#666;margin-top:14px}
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <section class="card">
+    <h1>Into The Book</h1>
+    <div class="muted">Official committee ticket check-in</div>
+    <label for="api">Apps Script backend URL</label>
+    <input id="api" type="url" placeholder="Paste your deployed Apps Script /exec URL" autocomplete="url">
+    <label for="pin">Committee scanner PIN</label>
+    <input id="pin" type="password" placeholder="Enter scanner PIN" autocomplete="current-password">
+    <button id="start" onclick="startScanner()">Start Scanning</button>
+    <button class="secondary" id="stop" onclick="stopScanner()" disabled>Stop Camera</button>
+    <div id="reader"></div>
+    <div id="result"></div>
+    <div class="small">Use the rear camera. Keep the scanner PIN private. Camera access requires HTTPS and browser permission.</div>
+  </section>
+  <section class="card">
+    <div class="stats"><span>Tickets issued</span><strong id="total">—</strong></div>
+    <div class="stats"><span>Checked in</span><strong id="used">—</strong></div>
+    <button class="secondary" onclick="refreshSummary()">Refresh Attendance</button>
+  </section>
+</div>
+
+<!-- Cross-origin POST target: Apps Script returns a page that postMessages the result. -->
+<iframe name="itb_api_frame" id="itb_api_frame" title="Check-in service" style="display:none"></iframe>
+
+<script>
+  let scanner = null;
+  let busy = false;
+  let pending = new Map();
+
+  function showResult(kind, text) {
+    const el = document.getElementById('result');
+    el.className = kind;
+    el.textContent = text;
+    el.style.display = 'block';
+  }
+  function apiUrl() {
+    return document.getElementById('api').value.trim();
+  }
+  function pin() {
+    return document.getElementById('pin').value.trim();
+  }
+  function validSetup() {
+    if (!/^https:\/\/script\.google\.com\/macros\/s\/[^/]+\/exec(?:\?.*)?$/.test(apiUrl())) {
+      showResult('bad', 'Paste the deployed Apps Script web app URL ending in /exec.');
+      return false;
+    }
+    if (!pin()) {
+      showResult('bad', 'Enter the committee scanner PIN.');
+      return false;
+    }
+    return true;
+  }
+  function postToBackend(action, values, callback) {
+    const requestId = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random());
+    pending.set(requestId, callback);
+
+    const form = document.createElement('form');
+    form.method = 'POST';
+    form.action = apiUrl();
+    form.target = 'itb_api_frame';
+    form.style.display = 'none';
+
+    const fields = Object.assign({action, pin: pin(), requestId}, values || {});
+    Object.keys(fields).forEach(key => {
+      const input = document.createElement('input');
+      input.type = 'hidden';
+      input.name = key;
+      input.value = fields[key];
+      form.appendChild(input);
+    });
+    document.body.appendChild(form);
+    form.submit();
+    form.remove();
+
+    setTimeout(() => {
+      if (pending.has(requestId)) {
+        pending.delete(requestId);
+        callback({error:true, message:'No response from check-in service. Check the deployment URL and try again.'});
+      }
+    }, 15000);
+  }
+
+  window.addEventListener('message', event => {
+    // HtmlService may wrap its response in an additional Google iframe.
+    // Accept only Google-hosted responses and match the one-time request ID.
+    const isGoogleOrigin = event.origin === 'https://script.google.com' ||
+      /^https:\/\/[a-z0-9.-]*googleusercontent\.com$/.test(event.origin);
+    if (!isGoogleOrigin) return;
+    if (!event.data || event.data.type !== 'ITB_SCANNER_RESPONSE') return;
+    const callback = pending.get(event.data.requestId);
+    if (!callback) return;
+    pending.delete(event.data.requestId);
+    callback(event.data.payload || {error:true,message:'Empty response from check-in service.'});
+  });
+
+  function startScanner() {
+    if (!validSetup()) return;
+    if (!window.Html5Qrcode) {
+      showResult('bad', 'QR scanner library did not load. Check your internet connection and reload.');
+      return;
+    }
+    document.getElementById('start').disabled = true;
+    scanner = new Html5Qrcode('reader');
+    scanner.start(
+      {facingMode: 'environment'},
+      {fps: 10, qrbox: {width: 250, height: 250}},
+      onScanSuccess
+    ).then(() => {
+      document.getElementById('stop').disabled = false;
+      showResult('neutral', 'Camera ready. Point it at an attendee ticket QR code.');
+      refreshSummary();
+    }).catch(err => {
+      document.getElementById('start').disabled = false;
+      showResult('bad', 'Could not start camera: ' + (err && err.message ? err.message : err));
+    });
+  }
+
+  function onScanSuccess(decodedText) {
+    if (busy) return;
+    busy = true;
+    if (scanner) scanner.pause(true);
+
+    postToBackend('scan', {qrContent: decodedText}, res => {
+      if (res.error) {
+        showResult('bad', res.message || 'Check-in request failed.');
+      } else {
+        const label = res.result === 'SUCCESS' ? 'VALID TICKET — ENTRY APPROVED' :
+          res.result === 'USED' ? 'ALREADY USED — DO NOT ADMIT' :
+          res.result === 'CANCELLED' ? 'CANCELLED TICKET — DO NOT ADMIT' :
+          'INVALID TICKET — DO NOT ADMIT';
+        const kind = res.result === 'SUCCESS' ? 'success' : 'bad';
+        showResult(kind, label + '\n' + res.message +
+          (res.name ? '\nName: ' + res.name : '') +
+          (res.ticketId ? '\nTicket ID: ' + res.ticketId : ''));
+      }
+      refreshSummary();
+      setTimeout(() => {
+        busy = false;
+        if (scanner) { try { scanner.resume(); } catch (e) {} }
+      }, 2200);
+    });
+  }
+
+  function stopScanner() {
+    if (scanner) {
+      scanner.stop().then(() => { scanner.clear(); scanner = null; }).catch(() => {});
+    }
+    document.getElementById('start').disabled = false;
+    document.getElementById('stop').disabled = true;
+  }
+
+  function refreshSummary() {
+    if (!validSetup()) return;
+    postToBackend('summary', {}, res => {
+      if (res.error) {
+        showResult('bad', res.message || 'Could not refresh attendance.');
+        return;
+      }
+      document.getElementById('total').textContent = res.totalTickets;
+      document.getElementById('used').textContent = res.checkedIn;
+    });
+  }
+</script>
+</body>
+</html>
