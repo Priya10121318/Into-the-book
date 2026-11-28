@@ -28,8 +28,6 @@
   <section class="card">
     <h1>Into The Book</h1>
     <div class="muted">Official committee ticket check-in</div>
-    <label for="api">Apps Script backend URL</label>
-    <input id="api" type="url" placeholder="Paste your deployed Apps Script /exec URL" autocomplete="url">
     <label for="pin">Committee scanner PIN</label>
     <input id="pin" type="password" placeholder="Enter scanner PIN" autocomplete="current-password">
     <button id="start" onclick="startScanner()">Start Scanning</button>
@@ -59,17 +57,12 @@
     el.textContent = text;
     el.style.display = 'block';
   }
-  function apiUrl() {
-    return document.getElementById('api').value.trim();
-  }
+  // Backend URL is built in so committee members do not need to enter it.
+  const BACKEND_URL = 'https://script.google.com/macros/s/AKfycbybTJ8DOsymbZbanlGBYZLIrImH2xZ7o7kW1jABB9M4Cdss60Mi1baAdhJDttcgNh4/exec';
   function pin() {
     return document.getElementById('pin').value.trim();
   }
   function validSetup() {
-    if (!/^https:\/\/script\.google\.com\/macros\/s\/[^/]+\/exec(?:\?.*)?$/.test(apiUrl())) {
-      showResult('bad', 'Paste the deployed Apps Script web app URL ending in /exec.');
-      return false;
-    }
     if (!pin()) {
       showResult('bad', 'Enter the committee scanner PIN.');
       return false;
@@ -82,7 +75,7 @@
 
     const form = document.createElement('form');
     form.method = 'POST';
-    form.action = apiUrl();
+    form.action = BACKEND_URL;
     form.target = 'itb_api_frame';
     form.style.display = 'none';
 
